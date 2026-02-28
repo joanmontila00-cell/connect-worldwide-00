@@ -1,0 +1,98 @@
+// server.js
+const express = require("express");
+const http = require("http");
+const { Server } = require("socket.io");
+
+const app = express();
+const server = http.createServer(app);
+const io = new Server(server);
+
+app.use(express.static("public")); // carpeta on hi haurà el HTML
+
+let waitingUser = null; // cua per emparellar
+
+io.on("connection", (socket) => {
+  console.log("User connected:", socket.id);
+
+  // Quan l'usuari publica la seva ubicació
+  socket.on("publishLocation", (location) => {
+    socket.location = location;
+
+    if (!waitingUser) {
+      waitingUser = socket;
+      socket.emit("waiting");
+    } else {
+      // Emparellar amb el waitingUser
+      const other = waitingUser;
+      waitingUser = null;
+
+      // Notificar tots dos
+      socket.emit("matched", {lat: other.location.lat, lng: other.location.lng});
+      other.emit("matched", {lat: socket.location.lat, lng: socket.location.lng});
+
+      // Crear sala de xat privada
+      const room = socket.id + "#" + other.id;
+      socket.join(room);
+      other.join(room);
+      socket.room = room;
+      other.room = room;
+    }
+  });
+
+  // Xat en temps real
+  socket.on("chatMessage", (msg) => {
+    if (socket.room) {
+      io.to(socket.room).emit("chatMessage", { from: socket.id, text: msg });
+    }
+  });
+
+  // Usuari vol trobar una altra persona
+  socket.on("findAnother", () => {
+    if(socket.room) {
+      const clients = io.sockets.adapter.rooms.get(socket.room);
+      if(clients){
+        for(let clientId of clients){
+          if(clientId !== socket.id){
+            const otherSocket = io.sockets.sockets.get(clientId);
+            if(otherSocket){
+              otherSocket.room = null;
+              otherSocket.emit("partnerLeft");
+            }
+          }
+        }
+      }
+      socket.leave(socket.room);
+      socket.room = null;
+    }
+
+    if(waitingUser && waitingUser.id === socket.id){
+      waitingUser = null;
+    }
+
+    socket.emit("waiting");
+    if(!waitingUser){
+      waitingUser = socket;
+    } else {
+      const other = waitingUser;
+      waitingUser = null;
+
+      socket.emit("matched", {lat: other.location.lat, lng: other.location.lng});
+      other.emit("matched", {lat: socket.location.lat, lng: socket.location.lng});
+
+      const room = socket.id + "#" + other.id;
+      socket.join(room);
+      other.join(room);
+      socket.room = room;
+      other.room = room;
+    }
+  });
+
+  socket.on("disconnect", () => {
+    if(waitingUser && waitingUser.id === socket.id) waitingUser = null;
+    console.log("User disconnected:", socket.id);
+  });
+});
+
+server.listen(3000, () => {
+  console.log("Server running on port 3000");
+});
